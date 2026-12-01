@@ -495,6 +495,13 @@ class HookEntryTest(WithLogDir):
         self.run_hook(stop).assert_called_once()
         self.run_hook({**stop, 'prompt_id': 'p2'}).assert_called_once()
 
+    def test_a_byte_order_mark_before_the_input_is_dropped(self):
+        stdin = mock.Mock(buffer=io.BytesIO(b'\xef\xbb\xbf' + json.dumps({'session_id': 's1'}).encode()))
+        with mock.patch.object(sys, 'argv', ['x']), mock.patch.object(sys, 'stdin', stdin):
+            with mock.patch.object(notify.subprocess, 'Popen') as popen:
+                notify.main()  # Windows PowerShell 5.1 pipes a BOM in front of the hook input
+        self.assertEqual(popen.return_value.stdin.write.call_args.args[0], json.dumps({'session_id': 's1'}).encode())
+
 
 class PushCommandTest(WithLogDir):
     def setUp(self):

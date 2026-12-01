@@ -37,6 +37,7 @@ NTFY_URL = (os.environ.get('PORTAVOCE_NTFY_URL') or 'https://ntfy.sh').rstrip('/
 TOPIC_PREFIX = 'claude-portavoce'
 ICON_URL = 'https://raw.githubusercontent.com/carlocontaldi/claude-portavoce/main/assets/portavoce-icon-64.png'
 LOOKUP_TRIES = 10  # the limit error may not be in the transcript yet when the hook fires
+BOM = b'\xef\xbb\xbf'  # Windows PowerShell 5.1 pipes one in front of the hook input
 GROUP = 120  # seconds: caps resetting this close together are announced in one push
 MAX_DELAY = 86_400  # seconds: a longer delay is more likely a typo than a plan
 
@@ -192,7 +193,7 @@ def main():
         except Exception:
             log(traceback.format_exc())
         return
-    raw = sys.stdin.buffer.read()
+    raw = sys.stdin.buffer.read().removeprefix(BOM)
     if not is_first_delivery('portavoce', raw):
         return
     kwargs = (
