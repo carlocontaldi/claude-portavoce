@@ -45,13 +45,15 @@ shutdown, and a push that falls due while the machine is off is never sent.
 
 ## What leaves your machine
 
-One HTTPS request to ntfy.sh (or to the server in `PORTAVOCE_NTFY_URL`), and nothing else.
+One HTTPS request to ntfy.sh (or to the server in `PORTAVOCE_NTFY_URL`) per push, tried up to three times, 30 s apart,
+when it fails for a reason that can pass (a 4xx other than 429 is not retried), and nothing else. `/portavoce test`
+sends one too, titled `Claude Portavoce test` with a `Tags` header.
 
 - **URL:** the topic.
 - **Headers:** your email address and token; a fixed title that starts with a parrot and a check mark emoji (none with
   *Show the parrot emoji* off; sent as an RFC 2047 encoded word, which ntfy decodes); and `Icon`, the address of the
   logo on raw.githubusercontent.com (the ntfy app on your phone downloads the image, this machine does not).
-- **Body:** one or two lines:
+- **Body:** one line, built from parts like these:
   - "Your 5-hour limit has reset. You can continue."
   - "Your 5-hour limit and weekly spend limit have both reset. You can continue."
   - "Your 5-hour limit has reset. You can continue. Usage credits stay capped by your weekly spend limit until Nov 17,
@@ -67,8 +69,8 @@ One HTTPS request to ntfy.sh (or to the server in `PORTAVOCE_NTFY_URL`), and not
   is read in the machine's own zone, which is the zone Claude Code states it in.
 - The hook and the slash commands run the first of `python3`, `python` and `py -3` that works (a default python.org
   install on Windows puts only `py` on the PATH).
-- An [ntfy.sh](https://ntfy.sh) account and access token. ntfy.sh refuses emails from anonymous requests (HTTP 400, code
-  40053 when last tried, 2026-10-20).
+- For the email only: an [ntfy.sh](https://ntfy.sh) account and access token. ntfy.sh refuses emails from anonymous
+  requests (HTTP 400, code 40053 when last tried, 2026-10-20). A push to the phone needs neither.
 
 The StopFailure hook is registered three times, and the script does its work once for all deliveries (see
 [Install](#install)):
@@ -106,10 +108,11 @@ second delivery of it.
 
 ## Configure
 
-Claude Code asks for the notification email and the access token when you enable the plugin and hands them to the hook
-as environment variables. The token is kept in Claude Code's secure storage: on Linux, a Secret Service keyring when one
-is available. Without one, typical on a headless server, it falls back to `~/.claude/.credentials.json`, a plaintext
-file readable only by you (behaviour of Claude Code 2.1.319).
+Claude Code asks for the values below when you enable the plugin (all optional: leave them empty to push to the phone
+only) and hands them to the hook as environment variables. The token is kept in Claude Code's secure storage: on Linux,
+a Secret Service keyring when one is available. Without one, typical on a headless server, it falls back to
+`~/.claude/.credentials.json`, a plaintext file readable only by you (behaviour of Claude Code 2.1.319). The keys, for
+`--values-stdin` below, are `ntfy_topic`, `notify_email`, `ntfy_token`, `show_parrot` and `delay_seconds`.
 
 | Value | Required | Meaning |
 | --- | --- | --- |
@@ -117,7 +120,7 @@ file readable only by you (behaviour of Claude Code 2.1.319).
 | Notification email | No | Where ntfy sends the email. Empty: no email, the push goes to the phone only. |
 | ntfy access token | No | Your ntfy access token. ntfy.sh refuses an email without it, so Portavoce sends the email only when this and the notification email are both set. |
 | Show the parrot emoji | No | On by default. The push and email titles start with 🦜✅; off gives plain titles. |
-| Post-reset delay | No | Seconds to wait after a reset before the push, 0 to 86400. Empty or anything else (logged): 60. Another value moves the push away from Goon's resume time, so the shared email (see below) applies only while the two are within five seconds. |
+| Post-reset delay | No | Seconds to wait after a reset before the push, 0 to 86400. Empty: 60; any other value that is not a whole number from 0 to 86400 is logged and 60 is used. A value other than 60 moves the push away from Goon's resume time, so the shared email (see below) applies only while the two are within five seconds. |
 
 With either the email or the token missing, Portavoce pushes to the phone only, so subscribe the phone as in step 2
 below.
@@ -129,9 +132,6 @@ claude plugin configure portavoce@claude-portavoce          # shows which are se
 echo '{"ntfy_topic": "my-own-topic"}' | claude plugin configure portavoce@claude-portavoce --values-stdin
 echo '{"ntfy_topic": ""}' | claude plugin configure portavoce@claude-portavoce --values-stdin    # back to the private topic
 ```
-
-Versions before 0.2.0 read these values from files in `~/.claude/limit-watch/`, the folder this plugin used before it
-was renamed Portavoce. Those files and that folder are no longer used, and you can delete them.
 
 ## Set up ntfy
 
@@ -163,7 +163,7 @@ soon as Goon has claimed the email.
 
 Portavoce sends its own email in every other case:
 
-- no Goon, or a Goon without an email set or with another address;
+- no Goon, or a Goon without an email and an ntfy token set, or with another address;
 - quiet hours that move Goon's resume;
 - a Goon that is off or has nothing to report (every session had already continued), or whose push failed;
 - a cap that resets later than the one Goon waits for;
