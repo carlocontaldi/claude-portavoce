@@ -43,7 +43,11 @@ class WithLogDir(unittest.TestCase):
         patcher = mock.patch.object(notify, 'DIR', self.dir)
         patcher.start()
         self.addCleanup(patcher.stop)
-        shared = mock.patch.dict(os.environ, {'MERIDIANA_DIR': str(self.dir / 'meridiana')})
+        self.last_calls = self.dir / 'last-call'
+        self.last_calls.mkdir()
+        shared = mock.patch.dict(
+            os.environ, {'MERIDIANA_DIR': str(self.dir / 'meridiana'), 'MERIDIANA_LAST_CALL_DIR': str(self.last_calls)}
+        )
         shared.start()
         self.addCleanup(shared.stop)
 
@@ -223,6 +227,43 @@ class WatchTest(WithLogDir):
         self.assertEqual(self.bodies(), ['Your 5-hour limit has reset. You can continue.' + SIGNED])
         self.sleep_until.assert_called_once_with(reset + notify.MARGIN)
         self.assertEqual(list(self.dir.glob('*.lock')), [])
+
+    def last_call(self, session, reset, **fields):
+        stamp = reset.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        marker = {'kind': 'five_hour', 'resetsAt': stamp, 'notedAt': 1, 'isRing': False}
+        (self.last_calls / f'{session}.json').write_text(json.dumps({**marker, **fields}), encoding='utf-8')
+
+    def test_an_automatic_last_call_gets_the_push_and_email_a_limit_would_have_with_a_word_on_it(self):
+        reset = at(hours=2)
+        self.last_call('s1', reset)
+        self.last_call('s2', reset, choice='fresh')
+        with mock.patch.dict(os.environ, ENV):
+            notify.watch_last_call('s1')
+        [(_, headers, _)] = self.server.requests
+        self.assertEqual(headers['Email'], 'me@example.com')
+        self.assertEqual(
+            self.bodies(),
+            [
+                "Your 5-hour limit has reset. You can continue. Timelord's Last call ran in 2 sessions"
+                ' before this reset.' + SIGNED
+            ],
+        )
+        self.sleep_until.assert_called_once_with(reset + notify.MARGIN)
+
+    def test_a_limit_hit_after_a_last_call_says_so_too(self):
+        reset = at(hours=2)
+        self.last_call('s1', reset)
+        self.watch(error_row(rateLimitType='five_hour', resetsAt=int(reset.timestamp())))
+        self.assertIn("You can continue. Timelord's Last call ran in 1 session", self.bodies()[0])
+
+    def test_a_ring_or_a_missing_marker_announces_nothing(self):
+        self.last_call('s1', at(hours=2), isRing=True)
+        with mock.patch.dict(os.environ, ENV):
+            notify.watch_last_call('s1')
+            notify.watch_last_call('s9')
+        self.assertEqual(self.server.requests, [])
+        self.assertIn('names no limit', self.log_text())
+        self.assertIn('no Last call marker for session s9', self.log_text())
 
     def test_without_an_email_or_a_token_the_push_goes_to_the_phone_alone(self):
         env = {**ENV, 'CLAUDE_PLUGIN_OPTION_NOTIFY_EMAIL': '', 'CLAUDE_PLUGIN_OPTION_NTFY_TOKEN': ''}

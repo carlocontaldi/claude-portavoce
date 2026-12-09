@@ -25,6 +25,23 @@ const pickPython = async ($: EngineInterface) => {
 
 const interpreter = ($: EngineInterface) => (python ??= pickPython($))
 
+// Last calls already handed to the script, by session and time noted, so a later turn does not hand one over again.
+const reported = new Set<string>()
+
+// Timelord's marker for an automatic Last call (`isRing: false`; older Timelords say neither): the session stopped short
+// of a limit, so no StopFailure will announce its reset.
+const reportLastCall = async ($: EngineInterface) => {
+  const sessionId = await $.session.id()
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  const path = `${(await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`}/last-call/${sessionId}.json`
+  if (!(await $.fs.exists(path))) return
+  const { notedAt, resetsAt, isRing } = JSON.parse(await $.fs.read(path))
+  const seen = `${sessionId}@${notedAt}`
+  if (isRing !== false || typeof notedAt !== 'number' || reported.has(seen) || !(Date.parse(resetsAt) > (await $.clock.now()))) return
+  reported.add(seen)
+  await portavoce($, ['lastcall', sessionId])
+}
+
 // The script reads the options from its environment, as it does when Claude Code runs it as a hook.
 const portavoce = async ($: EngineInterface, args: string[], stdin?: string) =>
   $.process.run([...(await interpreter($)), `${$.plugin.root}/hooks/limit_restore_notify.py`, ...args], {
@@ -54,6 +71,11 @@ export const register: Register = (on, options) => {
   // so hooks.json carries the command hook too and the script runs once for both.
   on('classic.StopFailure', async ($, e, next) => {
     if (e.error === 'rate_limit') await portavoce($, [], JSON.stringify(e)).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) void reportLastCall($).catch(error => $.ui.log(`portavoce: Last call: ${error}`, { to: 'debug' }))
     return next(e)
   }).catch(($, e, next) => next(e))
 

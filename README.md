@@ -43,6 +43,18 @@ commands run a local script, also with no model call.
 The watcher is an ordinary background process: it outlives the terminal and the Claude session, but not a reboot or
 shutdown, and a push that falls due while the machine is off is never sent.
 
+### After Timelord's Last call
+
+[Claude Timelord](https://github.com/carlocontaldi/claude-timelord)'s Last call stops a session at 99% of a limit, so
+the limit is never hit and no StopFailure fires. Portavoce still reports that reset: when a turn of a session ends,
+its plugin module reads Timelord's file
+`~/.claude/last-call/<session id>.json`. For an automatic Last call whose reset is still ahead it starts the same
+watcher, with the same push and email, once per reset time. A Ring (a Last call rung by hand, far from a limit), and a
+marker from a Timelord older than 0.6.0, which does not say whether it was one, are left out.
+
+Every push and email for a reset says how many sessions Last call stopped before it, also when one of them then hit
+the limit: "Your 5-hour limit has reset. You can continue. Timelord's Last call ran in 2 sessions before this reset."
+
 ## What leaves your machine
 
 One HTTPS request to ntfy.sh (or to the server in `PORTAVOCE_NTFY_URL`) per push, tried up to three times, 30 s apart,
