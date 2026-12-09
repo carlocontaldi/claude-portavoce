@@ -131,3 +131,57 @@ test('a script that cannot run does not stop the session', { options: REQUIRED }
   })
   await $.classic.StopFailure({ error: 'rate_limit', session_id: 's1', transcript_path: '/t.jsonl' })
 })
+
+// Timelord's marker for this session, and the engine calls the mod reads it with.
+const lastCallWorld = (on: Parameters<typeof mock.clock>[0], marker: Record<string, unknown> | undefined) => {
+  const nowMs = Date.parse('2027-01-15T08:00:00.000Z')
+  const path = '/home/t/.claude/last-call/sess-1.json'
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/t' : undefined }))
+  on('clock.now', () => ({ value: nowMs }))
+  on('fs.exists', (_, e) => ({ value: marker !== undefined && e.path === path }))
+  on('fs.read', () => ({ value: JSON.stringify(marker) }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+}
+const AUTOMATIC = { kind: 'five_hour', resetsAt: '2027-01-15T10:00:00.000Z', notedAt: 1, choice: 'leave', isRing: false }
+const turnEnds = async ($: Parameters<Parameters<typeof test>[1]>[0], agentId?: string) => {
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: 'done', durationMs: 5, isAborted: false, agentId })
+  await new Promise(resolve => setTimeout(resolve, 10)) // the mod does not hold the turn for it
+}
+
+test('a turn that ends after an automatic Last call has the script watch its reset, once', { options: REQUIRED }, async ($, on) => {
+  const { runs } = world(on)
+  lastCallWorld(on, AUTOMATIC)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  await turnEnds($)
+  await turnEnds($)
+
+  expect(runs.map(run => run.argv.slice(2))).toEqual([['lastcall', 'sess-1']])
+  expect(runs[0]?.env).toMatchObject({ CLAUDE_PLUGIN_OPTION_NOTIFY_EMAIL: 'me@example.com' })
+})
+
+test('a Ring, an older marker, a reset already past or a subagent turn run nothing', { options: REQUIRED }, async ($, on) => {
+  const { runs } = world(on)
+  const marker: Record<string, unknown> = { ...AUTOMATIC, isRing: true }
+  lastCallWorld(on, marker)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  await turnEnds($)
+  Object.assign(marker, { isRing: undefined, notedAt: 4 })
+  await turnEnds($)
+  Object.assign(marker, { isRing: false, resetsAt: '2027-01-15T07:00:00.000Z', notedAt: 2 })
+  await turnEnds($)
+  Object.assign(marker, { resetsAt: AUTOMATIC.resetsAt, notedAt: 3 })
+  await turnEnds($, 'sub-1')
+
+  expect(runs).toEqual([])
+})
+
+test('a session with no Last call runs nothing at the end of a turn', { options: REQUIRED }, async ($, on) => {
+  const { runs } = world(on)
+  lastCallWorld(on, undefined)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await turnEnds($)
+  expect(runs).toEqual([])
+})

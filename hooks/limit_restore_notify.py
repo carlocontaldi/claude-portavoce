@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """StopFailure hook: when a usage limit stops a turn, push a notification as each cap it reports resets.
-A detached `--watch` copy reads the caps from the transcript, sleeps until each reset and posts to ntfy."""
+A detached `--watch` copy reads the caps from the transcript, sleeps until each reset and posts to ntfy.
+`lastcall <session>` does the same for the limit Timelord's Last call stopped a session short of."""
 
 import json
 import os
@@ -18,10 +19,13 @@ from limitwatch import (
     Intent,
     announcement,
     claim,
+    count_last_calls,
     describe_caps,
     effective_topic,
     hand_over,
     is_first_delivery,
+    last_call_cap,
+    last_call_dir,
     lookup,
     release,
     sleep_until,
@@ -117,7 +121,7 @@ def announce(group: list[Cap], later: list[Cap], settings) -> None:
         try:
             sleep_until(at)
             pending = [cap for cap in later if cap.reset > reset]
-            text = announcement(group, pending)
+            text = announcement(group, pending, count_last_calls(group))
             phone_only = partial(push, text, settings, with_email=False)
             emailed_by_goon = hand_over(at, group, pending, settings['notify_email'], log, on_goon=phone_only)
         finally:
@@ -144,13 +148,32 @@ def watch(payload):
             f'details={str(payload.get("error_details"))[:120]!r})'
         )
         return
+    announce_all(list(limit.caps), settings)
+
+
+def announce_all(caps: list[Cap], settings) -> None:
     now = datetime.now(timezone.utc)
-    waitable = [cap for cap in limit.caps if cap.reset - now <= cap.max_wait]
+    waitable = [cap for cap in caps if cap.reset - now <= cap.max_wait]
     if not waitable:
-        log(f'unusable reset time: {limit.caps[0].reset:%Y-%m-%d %H:%M}Z for the {limit.caps[0].label}')
+        log(f'unusable reset time: {caps[0].reset:%Y-%m-%d %H:%M}Z for the {caps[0].label}')
         return
     for group in reset_groups(waitable):
-        announce(group, limit.caps, settings)
+        announce(group, caps, settings)
+
+
+def watch_last_call(session_id: str) -> None:
+    """Announce the reset of the limit an automatic Last call stopped this session short of; a Ring is not one."""
+    try:
+        marker = json.loads((last_call_dir() / f'{session_id}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        log(f'no Last call marker for session {session_id}: {type(error).__name__}')
+        return
+    cap = last_call_cap(marker) if isinstance(marker, dict) else None
+    if cap is None:
+        log(f'session {session_id}: the Last call marker names no limit to announce')
+        return
+    log(f'Last call in session {session_id}')
+    announce_all([cap], read_settings())
 
 
 def topic_text(rotate=False):
@@ -193,22 +216,36 @@ def main():
         except Exception:
             log(traceback.format_exc())
         return
+    if sys.argv[1:2] == ['--watch-last-call'] and len(sys.argv) == 3:
+        try:
+            watch_last_call(sys.argv[2])
+        except Exception:
+            log(traceback.format_exc())
+        return
+    if sys.argv[1:2] == ['lastcall'] and len(sys.argv) == 3:
+        detach(['--watch-last-call', sys.argv[2]], b'')
+        return
     raw = sys.stdin.buffer.read().removeprefix(BOM)
     if not is_first_delivery('portavoce', raw):
         return
+    detach(['--watch'], raw)
+
+
+def detach(args: list[str], stdin: bytes) -> None:
+    """Run this script again with `args`, cut loose from Claude Code so that it can sleep until a reset."""
     kwargs = (
         {'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == 'nt'
         else {'start_new_session': True}
     )
     child = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), '--watch'],
+        [sys.executable, os.path.abspath(__file__), *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         **kwargs,
     )
-    child.stdin.write(raw)
+    child.stdin.write(stdin)
     child.stdin.close()
 
 
